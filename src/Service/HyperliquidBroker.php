@@ -11,13 +11,17 @@ use Wexample\PhpRemote\Interface\RemoteInterface;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountFill;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountPosition;
+use Wexample\SymfonyRemoteMarketBroker\Class\BrokerFees;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBroker\Interface\AccountBalanceReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\BalanceHistoryReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\FeeReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FillReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
 
 /**
  * A Hyperliquid account, read by its address on the public `/info` endpoint:
@@ -29,8 +33,12 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
  * time: a point every few minutes over the last day, sparser further back.
  * Its positions are read on the main perp exchange and on every builder's
  * (HIP-3: `xyz:GOLD`, `xyz:ANT`…).
+ *
+ * Its fees are the account's own tier (`userFees`), on perpetuals and on spot;
+ * a builder's exchange may add its own on top, which this does not read. A
+ * price is the middle of the book (`allMids`), on the exchange the symbol names.
  */
-class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, RemoteInterface
+class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, RemoteInterface
 {
     public const string DEFAULT_URL = 'https://api.hyperliquid.xyz';
 
@@ -114,6 +122,26 @@ class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistory
         }
 
         return $positions;
+    }
+
+    public function readFees(MarketKind $kind): BrokerFees
+    {
+        $fees = $this->info(['type' => 'userFees', 'user' => $this->address]);
+
+        return match ($kind) {
+            MarketKind::Perpetual => new BrokerFees((float) $fees['userAddRate'], (float) $fees['userCrossRate'], 'USDC'),
+            MarketKind::Spot => new BrokerFees((float) $fees['userSpotAddRate'], (float) $fees['userSpotCrossRate'], 'USDC'),
+            default => throw new BrokerException(sprintf('Hyperliquid trades perpetuals and spot, not %s markets.', $kind->value)),
+        };
+    }
+
+    public function readPrice(string $symbol): string
+    {
+        // `xyz:GOLD` is on the builder exchange `xyz`; `BTC` on the main one.
+        $exchange = str_contains($symbol, ':') ? strstr($symbol, ':', true) : null;
+        $mids = $this->info(array_filter(['type' => 'allMids', 'dex' => $exchange]));
+
+        return isset($mids[$symbol]) ? (string) $mids[$symbol] : throw new BrokerException(sprintf('Hyperliquid has no market %s.', $symbol));
     }
 
     public function readFills(

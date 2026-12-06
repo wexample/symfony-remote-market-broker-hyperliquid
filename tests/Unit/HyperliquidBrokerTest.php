@@ -9,6 +9,7 @@ use Symfony\Component\HttpClient\Response\MockResponse;
 use Wexample\PhpRemote\Enum\RemoteState;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBrokerHyperliquid\Service\HyperliquidBroker;
@@ -90,6 +91,31 @@ class HyperliquidBrokerTest extends TestCase
         $this->expectException(BrokerException::class);
         $this->expectExceptionMessage('HTTP 422');
         $this->broker([new MockResponse('Failed to deserialize', ['http_code' => 422])])->readBalance();
+    }
+
+    public function testFeesAreTheAccountsOwnOnPerpetualsAndOnSpot(): void
+    {
+        $fees = ['userCrossRate' => '0.00045', 'userAddRate' => '0.00015', 'userSpotCrossRate' => '0.0007', 'userSpotAddRate' => '0.0004'];
+
+        $perpetual = $this->broker([$fees])->readFees(MarketKind::Perpetual);
+        $spot = $this->broker([$fees])->readFees(MarketKind::Spot);
+
+        $this->assertSame([0.00015, 0.00045, 'USDC'], [$perpetual->makerRate, $perpetual->takerRate, $perpetual->currencyCode]);
+        $this->assertSame([0.0004, 0.0007], [$spot->makerRate, $spot->takerRate]);
+        $this->expectException(BrokerException::class);
+        $this->broker([$fees])->readFees(MarketKind::Stock);
+    }
+
+    public function testAPriceIsReadOnTheExchangeTheSymbolNames(): void
+    {
+        $this->assertSame('45986.5', $this->broker([['BTC' => '45986.5']])->readPrice('BTC'));
+        $this->assertSame(['type' => 'allMids'], end($this->asked));
+
+        $this->assertSame('127.165', $this->broker([['xyz:ANT' => '127.165']])->readPrice('xyz:ANT'));
+        $this->assertSame(['type' => 'allMids', 'dex' => 'xyz'], end($this->asked));
+
+        $this->expectException(BrokerException::class);
+        $this->broker([['BTC' => '1']])->readPrice('NOPE');
     }
 
     /**

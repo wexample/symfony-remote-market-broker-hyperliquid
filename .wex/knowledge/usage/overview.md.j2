@@ -18,3 +18,10 @@ The address defaults to the `HYPERLIQUID_ADDRESS` environment variable. Empty, t
 - `readFills($from, $to)`: `userFillsByTime`, page after page of 2 000, each fill once — by its `tid` —, oldest first. The fee is Hyperliquid's: negative for a rebate already.
 
 `checkStatus()` asks Hyperliquid whether it knows an account at the address.
+
+## Fees, prices, paper
+
+- `readFees($kind)`: the account's own tier (`userFees`), on perpetuals and on spot, in USDC. A builder's exchange may add its own fee on top, which this does not read.
+- `readPrice($symbol)`: the middle of the book (`allMids`), on the exchange the symbol names — `BTC` on the main one, `xyz:GOLD` on `xyz`.
+
+Both readable, the account has its paper twin `hyperliquid_paper` (`PaperBrokerFactory`).
