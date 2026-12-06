@@ -222,6 +222,7 @@ class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistory
         if (! $this->isConfigured()) {
             throw new BrokerNotConfiguredException('Hyperliquid is not configured: the address of the account is needed.');
         }
+
         try {
             $response = $this->httpClient->request('POST', rtrim($this->url, '/').'/info', ['json' => $body]);
             if (200 !== $response->getStatusCode()) {
