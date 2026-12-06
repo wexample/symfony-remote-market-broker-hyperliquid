@@ -1,0 +1,7 @@
+domain: symfony-remote-market-broker-hyperliquid.wex
+global:
+  name: symfony-remote-market-broker-hyperliquid
+  type: php-package
+  version: 1.0.0
+wex:
+  version: 6.0.188

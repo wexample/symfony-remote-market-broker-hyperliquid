@@ -1,0 +1,11 @@
+{
+  "name": "wexample/symfony-remote-market-broker-hyperliquid",
+  "version": "1.0.0",
+  "type": "library",
+  "license": "MIT",
+  "autoload": {
+    "psr-4": {
+      "Wexample\\SymfonyRemoteMarketBrokerHyperliquid\\": "src/"
+    }
+  }
+}
