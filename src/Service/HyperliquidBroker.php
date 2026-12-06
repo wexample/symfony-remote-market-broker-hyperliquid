@@ -16,6 +16,7 @@ use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
+use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerNotConfiguredException;
 use Wexample\SymfonyRemoteMarketBroker\Interface\AccountBalanceReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\BalanceHistoryReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FeeReaderInterface;
@@ -219,7 +220,7 @@ class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistory
     private function info(array $body): array
     {
         if (! $this->isConfigured()) {
-            throw new BrokerException('Hyperliquid is not configured: the address of the account is needed.');
+            throw new BrokerNotConfiguredException('Hyperliquid is not configured: the address of the account is needed.');
         }
         try {
             $response = $this->httpClient->request('POST', rtrim($this->url, '/').'/info', ['json' => $body]);
