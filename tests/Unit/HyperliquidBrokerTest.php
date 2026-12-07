@@ -131,6 +131,22 @@ class HyperliquidBrokerTest extends TestCase
         ];
     }
 
+    public function testItsMarketsAreItsPerpetualsOnEveryExchangeAndItsSpotPairs(): void
+    {
+        $markets = $this->broker([
+            [null, ['name' => 'xyz']],
+            ['universe' => [['name' => 'BTC', 'szDecimals' => 5, 'maxLeverage' => 40], ['name' => 'OLD', 'szDecimals' => 0, 'maxLeverage' => 3, 'isDelisted' => true]]],
+            ['universe' => [['name' => 'xyz:GOLD', 'szDecimals' => 4, 'maxLeverage' => 25]]],
+            ['tokens' => [['name' => 'USDC', 'index' => 0, 'szDecimals' => 8], ['name' => 'PURR', 'index' => 1, 'szDecimals' => 0]], 'universe' => [['name' => 'PURR/USDC', 'tokens' => [1, 0], 'index' => 0]]],
+        ])->readMarkets();
+
+        $this->assertSame(['BTC', 'xyz:GOLD', 'PURR/USDC'], array_map(static fn ($market): string => $market->symbol, $markets));
+        $this->assertSame(['GOLD', 'USDC', MarketKind::Perpetual, '10', '0.0001', 25.0], [$markets[1]->baseAsset, $markets[1]->quoteAsset, $markets[1]->kind, $markets[1]->minNotional, $markets[1]->quantityStep, $markets[1]->maxLeverage]);
+        $this->assertSame(['PURR', MarketKind::Spot, '1'], [$markets[2]->baseAsset, $markets[2]->kind, $markets[2]->quantityStep]);
+        $this->assertSame(['type' => 'meta', 'dex' => 'xyz'], $this->asked[2]);
+    }
+
+
     /**
      * @param list<mixed> $answers each a body to send as JSON, or a MockResponse
      */

@@ -12,6 +12,7 @@ use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountFill;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountPosition;
 use Wexample\SymfonyRemoteMarketBroker\Class\BrokerFees;
+use Wexample\SymfonyRemoteMarketBroker\Class\ListedMarket;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
@@ -21,6 +22,7 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\AccountBalanceReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\BalanceHistoryReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FeeReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FillReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\MarketListReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
 
@@ -38,10 +40,17 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
  * Its fees are the account's own tier (`userFees`), on perpetuals and on spot;
  * a builder's exchange may add its own on top, which this does not read. A
  * price is the middle of the book (`allMids`), on the exchange the symbol names.
+ *
+ * Its markets are its perpetuals, on the main exchange and every builder's,
+ * and its spot pairs, public (`meta`, `spotMeta`): an order is worth
+ * `MIN_NOTIONAL` at least, its size in steps of `szDecimals`.
  */
-class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, RemoteInterface
+class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, RemoteInterface
 {
     public const string DEFAULT_URL = 'https://api.hyperliquid.xyz';
+
+    /** The smallest order Hyperliquid takes, in USDC, on every market. */
+    private const string MIN_NOTIONAL = '10';
 
     /** The fills one answer holds at most: a full one asks for the next. */
     private const int FILLS_PAGE = 2000;
@@ -145,6 +154,49 @@ class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistory
         return isset($mids[$symbol]) ? (string) $mids[$symbol] : throw new BrokerException(sprintf('Hyperliquid has no market %s.', $symbol));
     }
 
+    public function readMarkets(): array
+    {
+        $markets = [];
+        $exchanges = [null, ...array_column(array_filter($this->info(['type' => 'perpDexs'], true)), 'name')];
+        foreach ($exchanges as $exchange) {
+            foreach ($this->info(array_filter(['type' => 'meta', 'dex' => $exchange]), true)['universe'] ?? [] as $perpetual) {
+                if ($perpetual['isDelisted'] ?? false) {
+                    continue;
+                }
+                // A builder's names its markets after itself already: `xyz:GOLD`.
+                $markets[] = new ListedMarket(
+                    $perpetual['name'],
+                    str_contains($perpetual['name'], ':') ? substr(strstr($perpetual['name'], ':'), 1) : $perpetual['name'],
+                    'USDC',
+                    MarketKind::Perpetual,
+                    self::MIN_NOTIONAL,
+                    null,
+                    self::stepOf((int) $perpetual['szDecimals']),
+                    null,
+                    isset($perpetual['maxLeverage']) ? (float) $perpetual['maxLeverage'] : null,
+                    $perpetual + ['dex' => $exchange],
+                );
+            }
+        }
+        $spot = $this->info(['type' => 'spotMeta'], true);
+        $tokens = array_column($spot['tokens'] ?? [], null, 'index');
+        foreach ($spot['universe'] ?? [] as $pair) {
+            [$base, $quote] = [$tokens[$pair['tokens'][0]] ?? null, $tokens[$pair['tokens'][1]] ?? null];
+            if (null === $base || null === $quote) {
+                continue;
+            }
+            $markets[] = new ListedMarket($pair['name'], $base['name'], $quote['name'], MarketKind::Spot, self::MIN_NOTIONAL, null, self::stepOf((int) $base['szDecimals']), data: $pair);
+        }
+
+        return $markets;
+    }
+
+    /** The step a size moves by, `decimals` after the point. */
+    private static function stepOf(int $decimals): string
+    {
+        return 0 >= $decimals ? '1' : '0.'.str_repeat('0', $decimals - 1).'1';
+    }
+
     public function readFills(
         DateTimeInterface $from,
         ?DateTimeInterface $to = null
@@ -215,11 +267,15 @@ class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistory
     /**
      * @param array<string, scalar> $body
      *
+     * @param bool $public what any visitor reads — the markets —, no account named
+     *
      * @throws BrokerException unconfigured, out of reach, or refused
      */
-    private function info(array $body): array
-    {
-        if (! $this->isConfigured()) {
+    private function info(
+        array $body,
+        bool $public = false
+    ): array {
+        if (null === $this->httpClient || (! $public && ! $this->isConfigured())) {
             throw new BrokerNotConfiguredException('Hyperliquid is not configured: the address of the account is needed.');
         }
 
