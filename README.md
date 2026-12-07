@@ -1,6 +1,6 @@
 # symfony-remote-market-broker-hyperliquid
 
-Version: 2.0.0
+Version: 3.0.0
 
 Hyperliquid for symfony-remote-market-broker: an account's worth now and over time, its positions on every perp exchange and its fills, read by its address
 
