@@ -2,6 +2,11 @@
 
 namespace Wexample\SymfonyRemoteMarketBrokerHyperliquid\Service;
 
+use Wexample\SymfonyRemoteMarketBroker\Class\BrokerCapabilities;
+use Wexample\SymfonyRemoteMarketBroker\Enum\MarginMode;
+use Wexample\SymfonyRemoteMarketBroker\Enum\OrderType;
+use Wexample\SymfonyRemoteMarketBroker\Enum\PositionMode;
+use Wexample\SymfonyRemoteMarketBroker\Interface\CapabilityReaderInterface;
 use DateTimeImmutable;
 use DateTimeInterface;
 use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
@@ -45,7 +50,7 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
  * and its spot pairs, public (`meta`, `spotMeta`): an order is worth
  * `MIN_NOTIONAL` at least, its size in steps of `szDecimals`.
  */
-class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, RemoteInterface
+class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, RemoteInterface
 {
     public const string DEFAULT_URL = 'https://api.hyperliquid.xyz';
 
@@ -78,6 +83,22 @@ class HyperliquidBroker implements AccountBalanceReaderInterface, BalanceHistory
     public function getLabel(): string
     {
         return 'Hyperliquid account';
+    }
+
+    /**
+     * Perpetuals sold short as easily as bought, one net position a market
+     * (no hedging), up to 50× on its main exchange — its markets allow less,
+     * the builders' (`xyz`) often isolated margin alone.
+     */
+    public function readCapabilities(): BrokerCapabilities
+    {
+        return new BrokerCapabilities(
+            canShort: true,
+            positionModes: [PositionMode::Net],
+            maxLeverage: 50,
+            marginModes: [MarginMode::Cross, MarginMode::Isolated],
+            orderTypes: [OrderType::Market, OrderType::Limit, OrderType::StopMarket, OrderType::StopLimit],
+        );
     }
 
     public function checkStatus(): RemoteStatus
