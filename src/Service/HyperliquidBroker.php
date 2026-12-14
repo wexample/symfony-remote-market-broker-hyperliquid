@@ -11,6 +11,7 @@ use Wexample\PhpRemote\Interface\RemoteInterface;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountFill;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountPosition;
+use Wexample\SymfonyRemoteMarketBroker\Class\AccountTransfer;
 use Wexample\SymfonyRemoteMarketBroker\Class\BrokerCapabilities;
 use Wexample\SymfonyRemoteMarketBroker\Class\BrokerFees;
 use Wexample\SymfonyRemoteMarketBroker\Class\ListedMarket;
@@ -20,6 +21,7 @@ use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\OrderType;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionMode;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\TransferDirection;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerNotConfiguredException;
 use Wexample\SymfonyRemoteMarketBroker\Helper\DecimalHelper;
@@ -31,6 +33,7 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\FillReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\MarketListReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\TransferReaderInterface;
 
 /**
  * A Hyperliquid account, read by its address on the public `/info` endpoint:
@@ -50,8 +53,12 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
  * Its markets are its perpetuals, on the main exchange and every builder's,
  * and its spot pairs, public (`meta`, `spotMeta`): an order is worth
  * `MIN_NOTIONAL` at least, its size in steps of `szDecimals`.
+ *
+ * Its transfers are read on its ledger (`userNonFundingLedgerUpdates`): the
+ * bridge's deposits and withdrawals, and what it sent to or received from
+ * another address — a sub-account among them, worth apart from its master.
  */
-class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, RemoteInterface
+class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, TransferReaderInterface, RemoteInterface
 {
     public const string DEFAULT_URL = 'https://api.hyperliquid.xyz';
 
@@ -60,6 +67,9 @@ class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceRead
 
     /** The fills one answer holds at most: a full one asks for the next. */
     private const int FILLS_PAGE = 2000;
+
+    /** The ledger entries one answer holds at most: a full one asks for the next. */
+    private const int LEDGER_PAGE = 500;
 
     /** Hyperliquid's portfolio periods, coarsest first: the finer ones say the recent days more closely. */
     private const array PERIODS = ['allTime', 'month', 'week', 'day'];
@@ -242,6 +252,152 @@ class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceRead
         usort($fills, static fn (AccountFill $first, AccountFill $second): int => $first->dateExecuted <=> $second->dateExecuted);
 
         return $fills;
+    }
+
+    /**
+     * Read on the account's ledger, `LEDGER_PAGE` entries an answer: a full
+     * one asks for the next from its last millisecond on, that millisecond
+     * included — what it gives again is known by its id.
+     *
+     * What crosses the account's edge:
+     * - a bridge `deposit`, in, and `withdraw`, out, in USDC, Hyperliquid's
+     *   hash as `txId`; a withdrawal's fee is said apart from what left;
+     * - a USDC `internalTransfer` or `subAccountTransfer`, a token's
+     *   `spotTransfer` or `send`, from this address to another — out, with
+     *   its fee when paid in the token sent — or from another to this one —
+     *   in, nothing kept on it —, the other address as `address`. A
+     *   sub-account is an account of its own, worth apart from its master's;
+     *   a token's system address (`0x20…`, `0x2222…`) is its way to HyperEVM,
+     *   out of what HyperCore counts. A `send` from an address to itself moves
+     *   between its own perp exchanges and spot: none.
+     *
+     * None either, what stays the owner's: spot to perps
+     * (`accountClassTransfer`), collateral for a builder's exchange
+     * (`activateDexAbstraction`), lending (`borrowLend`), staking
+     * (`cStakingTransfer`), a vault's share (`vaultCreate`, `vaultDeposit`,
+     * `vaultWithdraw`, `vaultDistribution`) — money still owned, neither
+     * brought nor taken away —; nor what was made or lost there:
+     * `liquidation`, `rewardsClaim`, `vaultLeaderCommission`, `spotGenesis`,
+     * `deployGasAuction`; nor a kind Hyperliquid adds later.
+     */
+    public function readTransfers(
+        DateTimeInterface $from,
+        ?DateTimeInterface $to = null
+    ): iterable {
+        $transfers = [];
+        $start = (int) $from->format('Uv');
+        do {
+            $page = $this->info(array_filter([
+                'type' => 'userNonFundingLedgerUpdates',
+                'user' => $this->address,
+                'startTime' => $start,
+                'endTime' => null === $to ? null : (int) $to->format('Uv'),
+            ], static fn (mixed $value): bool => null !== $value));
+            $known = count($transfers);
+            foreach ($page as $update) {
+                $transfers[self::ledgerIdOf($update)] = $this->transferOf($update);
+                $start = max($start, (int) $update['time']);
+            }
+            // A full page of one millisecond would be asked for again and again.
+        } while (self::LEDGER_PAGE <= count($page) && count($transfers) > $known);
+        $transfers = array_values(array_filter($transfers));
+        usort($transfers, static fn (AccountTransfer $first, AccountTransfer $second): int => $first->occurredAt <=> $second->occurredAt);
+
+        return $transfers;
+    }
+
+    /**
+     * An entry's id on the ledger: its transaction's hash, the moment and the
+     * kind of what it did to the account.
+     *
+     * @param array<string, mixed> $update
+     */
+    private static function ledgerIdOf(array $update): string
+    {
+        return sprintf('%s:%d:%s', $update['hash'], $update['time'], $update['delta']['type']);
+    }
+
+    /**
+     * @param array<string, mixed> $update
+     *
+     * @return AccountTransfer|null none when it stayed inside the account
+     */
+    private function transferOf(array $update): ?AccountTransfer
+    {
+        $delta = $update['delta'];
+        $id = self::ledgerIdOf($update);
+        $at = self::dateOf($update['time']);
+        // A system transaction has no hash of its own: zeros.
+        $txId = 1 === preg_match('/^0x0*[1-9a-f]/i', (string) $update['hash']) ? (string) $update['hash'] : null;
+
+        return match ($delta['type']) {
+            'deposit' => self::movedOf($id, TransferDirection::In, (string) $delta['usdc'], 'USDC', $at, '0', null, $txId, $update),
+            'withdraw' => self::movedOf($id, TransferDirection::Out, (string) $delta['usdc'], 'USDC', $at, (string) $delta['fee'], null, $txId, $update),
+            // A sub-account's transfer says no fee.
+            'internalTransfer', 'subAccountTransfer' => $this->sentOf($id, (string) $delta['usdc'], 'USDC', (string) ($delta['fee'] ?? '0'), $at, $update),
+            // A fee paid in another token than the one sent is left in the data;
+            // Hyperliquid's own docs name no token for it: USDC, its collateral.
+            'spotTransfer', 'send' => $this->sentOf(
+                $id,
+                (string) $delta['amount'],
+                $delta['token'],
+                ($delta['feeToken'] ?? 'USDC') === $delta['token'] ? (string) $delta['fee'] : '0',
+                $at,
+                $update,
+            ),
+            default => null,
+        };
+    }
+
+    /**
+     * Money one address sent another: out when this one sent it, in when it
+     * received it, none from itself to itself.
+     *
+     * @param array<string, mixed> $update
+     */
+    private function sentOf(
+        string $id,
+        string $amount,
+        string $currencyCode,
+        string $fee,
+        DateTimeImmutable $at,
+        array $update
+    ): ?AccountTransfer {
+        $sender = strtolower($update['delta']['user']);
+        $receiver = strtolower($update['delta']['destination']);
+        $self = strtolower((string) $this->address);
+        if ($sender === $receiver) {
+            return null;
+        }
+
+        return match ($self) {
+            $sender => self::movedOf($id, TransferDirection::Out, $amount, $currencyCode, $at, $fee, $update['delta']['destination'], null, $update),
+            $receiver => self::movedOf($id, TransferDirection::In, $amount, $currencyCode, $at, '0', $update['delta']['user'], null, $update),
+            default => null,
+        };
+    }
+
+    /**
+     * @param array<string, mixed> $update
+     *
+     * @return AccountTransfer|null none for nothing moved
+     */
+    private static function movedOf(
+        string $id,
+        TransferDirection $direction,
+        string $amount,
+        string $currencyCode,
+        DateTimeImmutable $at,
+        string $fee,
+        ?string $address,
+        ?string $txId,
+        array $update
+    ): ?AccountTransfer {
+        if (0 === preg_match('/[1-9]/', $amount)) {
+            return null;
+        }
+
+        return new AccountTransfer($id, $direction, $amount, $currencyCode, $at, $fee, $address, $txId, $update);
     }
 
     /**

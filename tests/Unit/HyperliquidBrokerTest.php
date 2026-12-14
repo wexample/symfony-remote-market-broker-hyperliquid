@@ -11,6 +11,7 @@ use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\TransferDirection;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBrokerHyperliquid\Service\HyperliquidBroker;
 
@@ -71,6 +72,72 @@ class HyperliquidBrokerTest extends TestCase
         $this->assertSame(FillSide::Sell, end($fills)->side);
         $this->assertSame('0.006707', $fills[0]->fee);
         $this->assertSame(1796000002001, $this->asked[1]['startTime']);
+    }
+
+    public function testTransfersAreWhatCrossesTheAccountsEdge(): void
+    {
+        $other = '0x1111111111111111111111111111111111111111';
+        $entry = static fn (string $hash, int $time, array $delta): array => ['time' => $time, 'hash' => $hash, 'delta' => $delta];
+        $transfers = [...$this->broker([[
+            $entry('0xd1', 1796000000001, ['type' => 'deposit', 'usdc' => '250.0']),
+            $entry('0xa1', 1796000000002, ['type' => 'accountClassTransfer', 'usdc' => '50.0', 'toPerp' => true]),
+            $entry('0x51', 1796000000003, ['type' => 'send', 'user' => '0xABC', 'destination' => '0xabc', 'sourceDex' => '', 'destinationDex' => 'xyz', 'token' => 'USDC', 'amount' => '20.0', 'usdcValue' => '20.0', 'fee' => '0.0', 'nativeTokenFee' => '0.0', 'nonce' => 1, 'feeToken' => 'USDC']),
+            $entry('0x52', 1796000000004, ['type' => 'send', 'user' => '0xABC', 'destination' => $other, 'sourceDex' => 'spot', 'destinationDex' => 'spot', 'token' => 'USDC', 'amount' => '30.0', 'usdcValue' => '30.0', 'fee' => '1.0', 'nativeTokenFee' => '0.0', 'nonce' => 2, 'feeToken' => 'USDC']),
+            $entry('0x53', 1796000000005, ['type' => 'spotTransfer', 'token' => 'HYPE', 'amount' => '2.5', 'usdcValue' => '100.0', 'user' => $other, 'destination' => '0xabc', 'fee' => '0.0', 'nativeTokenFee' => '0.0', 'nonce' => null, 'feeToken' => 'USDC']),
+            $entry('0x54', 1796000000006, ['type' => 'spotTransfer', 'token' => 'HYPE', 'amount' => '1.0', 'usdcValue' => '40.0', 'user' => '0xabc', 'destination' => '0x2222222222222222222222222222222222222222', 'fee' => '1.0', 'nativeTokenFee' => '0.0', 'nonce' => null, 'feeToken' => 'USDC']),
+            $entry('0x55', 1796000000007, ['type' => 'internalTransfer', 'usdc' => '10.0', 'user' => '0xabc', 'destination' => $other, 'fee' => '0.0']),
+            $entry('0x56', 1796000000008, ['type' => 'subAccountTransfer', 'usdc' => '15.0', 'user' => $other, 'destination' => '0xabc']),
+            $entry('0x57', 1796000000009, ['type' => 'vaultDeposit', 'vault' => $other, 'usdc' => '5.0']),
+            $entry('0x58', 1796000000010, ['type' => 'liquidation', 'liquidatedNtlPos' => '100.0', 'accountValue' => '3.0', 'leverageType' => 'Cross', 'liquidatedPositions' => []]),
+            $entry('0x59', 1796000000011, ['type' => 'cStakingTransfer', 'token' => 'HYPE', 'amount' => '1.0', 'isDeposit' => true]),
+            $entry('0x5a', 1796000000012, ['type' => 'somethingNew', 'usdc' => '1.0']),
+            $entry('0xe1', 1796000000013, ['type' => 'withdraw', 'usdc' => '99.0', 'nonce' => 1796000000013, 'fee' => '1.0']),
+        ]])->readTransfers(new DateTimeImmutable('@1796000000'), new DateTimeImmutable('@1796000100'))];
+
+        $this->assertSame([
+            [TransferDirection::In, '250.0', 'USDC', '0', null, '0xd1'],
+            [TransferDirection::Out, '30.0', 'USDC', '1.0', $other, null],
+            [TransferDirection::In, '2.5', 'HYPE', '0', $other, null],
+            // To HyperEVM, its fee paid in USDC: not in HYPE.
+            [TransferDirection::Out, '1.0', 'HYPE', '0', '0x2222222222222222222222222222222222222222', null],
+            [TransferDirection::Out, '10.0', 'USDC', '0.0', $other, null],
+            [TransferDirection::In, '15.0', 'USDC', '0', $other, null],
+            [TransferDirection::Out, '99.0', 'USDC', '1.0', null, '0xe1'],
+        ], array_map(
+            static fn ($transfer): array => [$transfer->direction, $transfer->amount, $transfer->currencyCode, $transfer->fee, $transfer->address, $transfer->txId],
+            $transfers,
+        ));
+        $this->assertSame('0xd1:1796000000001:deposit', $transfers[0]->externalId);
+        $this->assertSame(1796000000013, (int) end($transfers)->occurredAt->format('Uv'));
+        $this->assertSame(
+            ['type' => 'userNonFundingLedgerUpdates', 'user' => '0xabc', 'startTime' => 1796000000000, 'endTime' => 1796000100000],
+            $this->asked[0],
+        );
+    }
+
+    public function testTransfersAreReadPageAfterPageOnceEach(): void
+    {
+        $deposit = static fn (int $index): array => ['time' => 1796000000000 + $index, 'hash' => sprintf('0x%064x', $index), 'delta' => ['type' => 'deposit', 'usdc' => '1.0']];
+        $full = array_map($deposit, range(1, 500));
+
+        $transfers = [...$this->broker([$full, [$deposit(500), $deposit(501)]])->readTransfers(new DateTimeImmutable('@0'))];
+
+        $this->assertCount(501, $transfers);
+        // The last millisecond asked again, inclusive: another entry may share it.
+        $this->assertSame(1796000000500, $this->asked[1]['startTime']);
+        $this->assertSame(0, $this->asked[0]['startTime']);
+        $this->assertArrayNotHasKey('endTime', $this->asked[0]);
+        $this->assertCount(2, $this->asked);
+    }
+
+    public function testAFullPageOfOneMillisecondIsNotAskedForever(): void
+    {
+        $page = array_map(static fn (int $index): array => ['time' => 1796000000000, 'hash' => sprintf('0x%064x', $index), 'delta' => ['type' => 'deposit', 'usdc' => '1.0']], range(1, 500));
+
+        $transfers = [...$this->broker([$page, $page])->readTransfers(new DateTimeImmutable('@1796000000'))];
+
+        $this->assertCount(500, $transfers);
+        $this->assertCount(2, $this->asked);
     }
 
     public function testAnAddressHyperliquidDoesNotKnowIsDown(): void
