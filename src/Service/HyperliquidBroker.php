@@ -15,6 +15,7 @@ use Wexample\SymfonyRemoteMarketBroker\Class\AccountTransfer;
 use Wexample\SymfonyRemoteMarketBroker\Class\BrokerCapabilities;
 use Wexample\SymfonyRemoteMarketBroker\Class\BrokerFees;
 use Wexample\SymfonyRemoteMarketBroker\Class\ListedMarket;
+use Wexample\SymfonyRemoteMarketBroker\Class\MarketCandle;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarginMode;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
@@ -27,6 +28,7 @@ use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerNotConfiguredException;
 use Wexample\SymfonyRemoteMarketBroker\Helper\DecimalHelper;
 use Wexample\SymfonyRemoteMarketBroker\Interface\AccountBalanceReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\BalanceHistoryReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\CandleReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\CapabilityReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FeeReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FillReaderInterface;
@@ -54,11 +56,16 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\TransferReaderInterface;
  * and its spot pairs, public (`meta`, `spotMeta`): an order is worth
  * `MIN_NOTIONAL` at least, its size in steps of `szDecimals`.
  *
+ * Its candles are public too (`candleSnapshot`), a builder's market asked by
+ * its prefixed name (`xyz:GOLD`): Hyperliquid keeps about the last 5000 bars
+ * of each width, a minute's going back some three days and an hour's some
+ * seven months — older is gone.
+ *
  * Its transfers are read on its ledger (`userNonFundingLedgerUpdates`): the
  * bridge's deposits and withdrawals, and what it sent to or received from
  * another address — a sub-account among them, worth apart from its master.
  */
-class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, TransferReaderInterface, RemoteInterface
+class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, TransferReaderInterface, CandleReaderInterface, RemoteInterface
 {
     public const string DEFAULT_URL = 'https://api.hyperliquid.xyz';
 
@@ -70,6 +77,20 @@ class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceRead
 
     /** The ledger entries one answer holds at most: a full one asks for the next. */
     private const int LEDGER_PAGE = 500;
+
+    /** The bars one answer holds at most, the window's latest: a full one asks for the older ones. */
+    private const int CANDLES_PAGE = 5000;
+
+    /** Hyperliquid's interval for each bar width, in seconds. */
+    private const array INTERVALS = [
+        60 => '1m',
+        300 => '5m',
+        900 => '15m',
+        3600 => '1h',
+        14400 => '4h',
+        86400 => '1d',
+        604800 => '1w',
+    ];
 
     /** Hyperliquid's portfolio periods, coarsest first: the finer ones say the recent days more closely. */
     private const array PERIODS = ['allTime', 'month', 'week', 'day'];
@@ -221,6 +242,41 @@ class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceRead
         }
 
         return $markets;
+    }
+
+    /**
+     * Read `CANDLES_PAGE` bars an answer, the window's latest: a full one asks
+     * for the older ones before its first, until an answer is short — the end
+     * of what Hyperliquid still keeps, a little past its 5000 bars. It gives
+     * the bar `from` falls in too, opened before: left out.
+     */
+    public function readCandles(
+        string $symbol,
+        int $seconds,
+        DateTimeInterface $from,
+        ?DateTimeInterface $to = null
+    ): array {
+        $interval = self::INTERVALS[$seconds] ?? throw new BrokerException(sprintf('Hyperliquid has no bars %d seconds wide.', $seconds));
+        $start = (int) $from->format('Uv');
+        $end = null === $to ? null : (int) $to->format('Uv');
+        $candles = [];
+        do {
+            $page = $this->info(['type' => 'candleSnapshot', 'req' => array_filter(
+                ['coin' => $symbol, 'interval' => $interval, 'startTime' => $start, 'endTime' => $end],
+                static fn (mixed $value): bool => null !== $value,
+            )], true);
+            $known = count($candles);
+            foreach ($page as $bar) {
+                if ((int) $bar['t'] >= $start) {
+                    $candles[(int) $bar['t']] = new MarketCandle(self::dateOf($bar['t']), $seconds, (string) $bar['o'], (string) $bar['h'], (string) $bar['l'], (string) $bar['c'], self::decimal($bar['v'] ?? null), $bar);
+                }
+            }
+            $end = [] === $page ? $start : (int) min(array_column($page, 't')) - 1;
+            // An answer giving nothing new would be asked for again and again.
+        } while (self::CANDLES_PAGE <= count($page) && $end >= $start && count($candles) > $known);
+        ksort($candles);
+
+        return array_values($candles);
     }
 
     /** The step a size moves by, `decimals` after the point. */
@@ -443,7 +499,7 @@ class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceRead
     }
 
     /**
-     * @param array<string, scalar> $body
+     * @param array<string, mixed> $body
      *
      * @param bool $public what any visitor reads — the markets —, no account named
      *

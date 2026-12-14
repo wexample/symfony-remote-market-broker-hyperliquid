@@ -215,6 +215,67 @@ class HyperliquidBrokerTest extends TestCase
         $this->assertSame(['type' => 'meta', 'dex' => 'xyz'], $this->asked[2]);
     }
 
+    public function testCandlesAreTheBarsOpenedInTheWindowOldestFirst(): void
+    {
+        $bar = static fn (int $t, string $close): array => ['t' => $t, 'T' => $t + 3599999, 's' => 'xyz:GOLD', 'i' => '1h', 'o' => '3726.8', 'c' => $close, 'h' => '3732.6', 'l' => '3720.8', 'v' => '3329.2409', 'n' => 17474];
+
+        // Hyperliquid gives the bar `from` falls in too, opened before it.
+        $candles = $this->broker([[$bar(1797242400000, '1'), $bar(1797246000000, '2'), $bar(1797249600000, '3')]])
+            ->readCandles('xyz:GOLD', 3600, new DateTimeImmutable('@1797243000'), new DateTimeImmutable('@1797253200'));
+
+        $this->assertSame([[1797246000000, '2'], [1797249600000, '3']], array_map(
+            static fn ($candle): array => [(int) $candle->openedAt->format('Uv'), $candle->close],
+            $candles,
+        ));
+        $this->assertSame([3600, '3726.8', '3732.6', '3720.8', '3329.2409'], [$candles[0]->seconds, $candles[0]->open, $candles[0]->high, $candles[0]->low, $candles[0]->volume]);
+        // A builder's market asked by its own name, no exchange apart.
+        $this->assertSame(
+            ['type' => 'candleSnapshot', 'req' => ['coin' => 'xyz:GOLD', 'interval' => '1h', 'startTime' => 1797243000000, 'endTime' => 1797253200000]],
+            $this->asked[0],
+        );
+    }
+
+    public function testEachWidthIsAskedAsHyperliquidsInterval(): void
+    {
+        $broker = $this->broker(array_fill(0, 7, []));
+        foreach ([60, 300, 900, 3600, 14400, 86400, 604800] as $seconds) {
+            $this->assertSame([], $broker->readCandles('BTC', $seconds, new DateTimeImmutable('@1797000000')));
+        }
+
+        $this->assertSame(['1m', '5m', '15m', '1h', '4h', '1d', '1w'], array_map(static fn (array $body): string => $body['req']['interval'], $this->asked));
+        // To the present: no end asked.
+        $this->assertArrayNotHasKey('endTime', $this->asked[0]['req']);
+    }
+
+    public function testAWidthHyperliquidDoesNotGiveIsABrokerException(): void
+    {
+        $this->expectException(BrokerException::class);
+        $this->broker([])->readCandles('BTC', 120, new DateTimeImmutable('@1797000000'));
+    }
+
+    public function testCandlesNeedNoAddress(): void
+    {
+        $broker = new HyperliquidBroker(new MockHttpClient([new MockResponse(json_encode([['t' => 1797000000000, 'o' => '1', 'c' => '2', 'h' => '3', 'l' => '0.5', 'v' => '9']]))]), HyperliquidBroker::DEFAULT_URL, '');
+
+        $this->assertCount(1, $broker->readCandles('BTC', 60, new DateTimeImmutable('@1797000000')));
+    }
+
+    public function testAFullAnswerOfCandlesAsksForTheOlderOnes(): void
+    {
+        $bar = static fn (int $index): array => ['t' => 1797000000000 + $index * 60000, 'o' => '1', 'c' => '1', 'h' => '1', 'l' => '1', 'v' => '1'];
+        // The window's latest 5000, then what is kept before them.
+        $latest = array_map($bar, range(201, 5200));
+        $older = array_map($bar, range(1, 200));
+
+        $candles = $this->broker([$latest, $older])->readCandles('BTC', 60, new DateTimeImmutable('@1797000000'));
+
+        $this->assertCount(5200, $candles);
+        $this->assertSame(1797000060000, (int) $candles[0]->openedAt->format('Uv'));
+        $this->assertSame(1797000000000 + 5200 * 60000, (int) end($candles)->openedAt->format('Uv'));
+        $this->assertSame(1797000000000 + 201 * 60000 - 1, $this->asked[1]['req']['endTime']);
+        $this->assertSame(1797000000000, $this->asked[1]['req']['startTime']);
+        $this->assertCount(2, $this->asked);
+    }
 
     /**
      * @param list<mixed> $answers each a body to send as JSON, or a MockResponse
