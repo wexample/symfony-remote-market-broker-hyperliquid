@@ -22,6 +22,7 @@ use Wexample\SymfonyRemoteMarketBroker\Enum\PositionMode;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerNotConfiguredException;
+use Wexample\SymfonyRemoteMarketBroker\Helper\DecimalHelper;
 use Wexample\SymfonyRemoteMarketBroker\Interface\AccountBalanceReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\BalanceHistoryReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\CapabilityReaderInterface;
@@ -144,7 +145,7 @@ class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceRead
                     ltrim($size, '-'),
                     'USDC',
                     self::decimal($position['entryPx'] ?? null),
-                    null,
+                    self::markOf($position),
                     self::decimal($position['unrealizedPnl'] ?? null),
                     isset($position['leverage']['value']) ? (float) $position['leverage']['value'] : null,
                     $position + ['dex' => $exchange],
@@ -315,6 +316,22 @@ class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceRead
     private function isConfigured(): bool
     {
         return null !== $this->httpClient && '' !== (string) $this->address;
+    }
+
+    /**
+     * The price a position is marked at: Hyperliquid gives none on it, only what
+     * it is worth at that price (`positionValue`), for its size.
+     *
+     * @param array<string, mixed> $position
+     */
+    private static function markOf(array $position): ?string
+    {
+        $size = abs((float) $position['szi']);
+        if (! isset($position['positionValue']) || $size <= 0.0) {
+            return null;
+        }
+
+        return DecimalHelper::fromFloat((float) $position['positionValue'] / $size);
     }
 
     private static function decimal(mixed $value): ?string

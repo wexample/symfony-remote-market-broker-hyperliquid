@@ -44,13 +44,15 @@ class HyperliquidBrokerTest extends TestCase
         $positions = [...$this->broker([
             [['name' => 'xyz'], null],
             ['assetPositions' => [['position' => ['coin' => 'BTC', 'szi' => '-0.002', 'entryPx' => '90000.0', 'unrealizedPnl' => '1.2', 'leverage' => ['type' => 'cross', 'value' => 3]]]]],
-            ['assetPositions' => [['position' => ['coin' => 'xyz:ANT', 'szi' => '0.12', 'entryPx' => '120.28', 'unrealizedPnl' => '0.8424', 'leverage' => ['type' => 'cross', 'value' => 10]]], ['position' => ['coin' => 'xyz:GOLD', 'szi' => '0.0']]]],
+            ['assetPositions' => [['position' => ['coin' => 'xyz:ANT', 'szi' => '0.12', 'entryPx' => '120.28', 'positionValue' => '14.2776', 'unrealizedPnl' => '0.8424', 'leverage' => ['type' => 'cross', 'value' => 10]]], ['position' => ['coin' => 'xyz:GOLD', 'szi' => '0.0']]]],
         ])->readPositions()];
 
         $this->assertSame([['BTC', PositionSide::Short, '0.002', 3.0], ['xyz:ANT', PositionSide::Long, '0.12', 10.0]], array_map(
             static fn ($position): array => [$position->symbol, $position->side, $position->quantity, $position->leverage],
             $positions,
         ));
+        // Marked at what it is worth for its size, none given without its value.
+        $this->assertSame([null, '118.98'], array_map(static fn ($position): ?string => $position->markPrice, $positions));
         $this->assertSame(['type' => 'clearinghouseState', 'user' => '0xabc', 'dex' => 'xyz'], $this->asked[2]);
         $this->assertArrayNotHasKey('dex', $this->asked[1]);
     }
