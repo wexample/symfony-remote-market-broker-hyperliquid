@@ -6,6 +6,5 @@ services:
 
     Wexample\SymfonyRemoteMarketBrokerHyperliquid\Service\HyperliquidBroker:
         arguments:
-            $httpClient: '@?http_client'
             $url: '%wexample_symfony_remote_market_broker_hyperliquid.url%'
             $address: '%wexample_symfony_remote_market_broker_hyperliquid.address%'

@@ -4,6 +4,8 @@ namespace Wexample\SymfonyRemoteMarketBrokerHyperliquid\DependencyInjection;
 
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Wexample\SymfonyHelpers\DependencyInjection\AbstractWexampleSymfonyExtension;
+use Wexample\SymfonyRemote\Helper\ClientOptionsConfigHelper;
+use Wexample\SymfonyRemoteMarketBrokerHyperliquid\Service\HyperliquidBroker;
 
 class WexampleSymfonyRemoteMarketBrokerHyperliquidExtension extends AbstractWexampleSymfonyExtension
 {
@@ -19,5 +21,8 @@ class WexampleSymfonyRemoteMarketBrokerHyperliquidExtension extends AbstractWexa
             __DIR__,
             $container
         );
+
+        $container->getDefinition(HyperliquidBroker::class)
+            ->setArgument('$options', ClientOptionsConfigHelper::createDefinition($config['options']));
     }
 }

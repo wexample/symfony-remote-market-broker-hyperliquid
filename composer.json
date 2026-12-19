@@ -22,7 +22,9 @@
   ],
   "require": {
     "php": ">=8.5",
-    "symfony/http-client": ">=7.0",
+    "symfony/http-client": "^7.4 || ^8.0",
+    "wexample/php-api": ">=5.1.0",
+    "wexample/php-remote": ">=4.0.0",
     "wexample/symfony-helpers": ">=20.0.0",
     "wexample/symfony-remote": ">=2.4.0",
     "wexample/symfony-remote-market-broker": ">=2.6.0"

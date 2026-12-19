@@ -4,19 +4,57 @@ namespace Wexample\SymfonyRemoteMarketBrokerHyperliquid\Tests\Unit;
 
 use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Wexample\PhpApi\Common\ClientOptions;
 use Wexample\PhpRemote\Enum\RemoteState;
+use Wexample\SymfonyRemote\Tests\Traits\TestCase\RemoteTestCaseTrait;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\TransferDirection;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
+use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerNotConfiguredException;
+use Wexample\SymfonyRemoteMarketBrokerHyperliquid\DependencyInjection\WexampleSymfonyRemoteMarketBrokerHyperliquidExtension;
 use Wexample\SymfonyRemoteMarketBrokerHyperliquid\Service\HyperliquidBroker;
 
 class HyperliquidBrokerTest extends TestCase
 {
+    use RemoteTestCaseTrait;
+
+    public function testItFollowsTheNormOfTheRemotes(): void
+    {
+        $build = static fn (HttpClientInterface $client): HyperliquidBroker => new HyperliquidBroker($client, HyperliquidBroker::DEFAULT_URL, '0xabc', new ClientOptions(retries: 3, retryDelay: 30));
+
+        $this->assertRemoteIsNamed($build(new MockHttpClient([])));
+        $this->assertRemoteChecksOnce($build);
+        $this->assertRemoteReadsUnconfigured(static fn (HttpClientInterface $client): HyperliquidBroker => new HyperliquidBroker($client));
+    }
+
+    public function testAServerOutOfReachIsABrokerException(): void
+    {
+        $client = new MockHttpClient(new MockResponse('', ['error' => 'Could not resolve host']));
+
+        try {
+            (new HyperliquidBroker($client, HyperliquidBroker::DEFAULT_URL, '0xabc', new ClientOptions()))->readBalance();
+            $this->fail('No exception.');
+        } catch (BrokerException $exception) {
+            $this->assertNotInstanceOf(BrokerNotConfiguredException::class, $exception);
+            $this->assertSame('Hyperliquid is out of reach: Could not resolve host', $exception->getMessage());
+        }
+    }
+
+    public function testTheExtensionBuildsItFromTheBundlesConfiguration(): void
+    {
+        $broker = $this->buildRemoteService(new WexampleSymfonyRemoteMarketBrokerHyperliquidExtension(), HyperliquidBroker::class, ['options' => ['timeout' => 20]]);
+
+        $this->assertEquals(new ClientOptions(timeout: 20), (new ReflectionProperty($broker, 'options'))->getValue($broker));
+        $this->assertSame(HyperliquidBroker::DEFAULT_URL, (new ReflectionProperty($broker, 'url'))->getValue($broker));
+    }
+
     /** @var list<array<string, mixed>> the bodies asked */
     private array $asked = [];
 

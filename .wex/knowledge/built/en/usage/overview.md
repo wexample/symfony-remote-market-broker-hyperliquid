@@ -6,7 +6,9 @@ wexample_symfony_remote_market_broker_hyperliquid:
     url: 'https://api.hyperliquid.xyz'   # the default
 ```
 
-The address defaults to the `HYPERLIQUID_ADDRESS` environment variable. Empty, the broker's status reads Unconfigured and every reading throws `BrokerException`.
+The address defaults to the `HYPERLIQUID_ADDRESS` environment variable. Empty, the broker's status reads Unconfigured and every reading of the account throws `BrokerNotConfiguredException`, a `BrokerException`.
+
+`options` takes php-api's `ClientOptions`, as every remote of symfony-remote does (`timeout`, in seconds). Every question is a POST to `/info`: none is ever tried again, whatever `retries` says.
 
 ## What it reads
 

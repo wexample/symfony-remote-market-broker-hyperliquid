@@ -4,10 +4,11 @@ namespace Wexample\SymfonyRemoteMarketBrokerHyperliquid\Service;
 
 use DateTimeImmutable;
 use DateTimeInterface;
-use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Symfony\Contracts\HttpClient\ResponseInterface;
+use Wexample\PhpApi\Common\ClientOptions;
 use Wexample\PhpRemote\Class\RemoteStatus;
-use Wexample\PhpRemote\Interface\RemoteInterface;
+use Wexample\SymfonyRemoteMarketBroker\Class\AbstractHttpBroker;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountFill;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountPosition;
@@ -65,8 +66,12 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\TransferReaderInterface;
  * bridge's deposits and withdrawals, and what it sent to or received from
  * another address — a sub-account among them, worth apart from its master.
  */
-class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, TransferReaderInterface, CandleReaderInterface, RemoteInterface
+class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, TransferReaderInterface, CandleReaderInterface
 {
+    public const string NAME = 'hyperliquid';
+
+    public const string KEY = 'market_broker_hyperliquid';
+
     public const string DEFAULT_URL = 'https://api.hyperliquid.xyz';
 
     /** The smallest order Hyperliquid takes, in USDC, on every market. */
@@ -96,20 +101,22 @@ class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceRead
     private const array PERIODS = ['allTime', 'month', 'week', 'day'];
 
     public function __construct(
-        private readonly ?HttpClientInterface $httpClient = null,
+        HttpClientInterface $httpClient,
         private readonly string $url = self::DEFAULT_URL,
         private readonly ?string $address = null,
+        ClientOptions $options = new ClientOptions(),
     ) {
+        parent::__construct($httpClient, $options);
     }
 
     public function getName(): string
     {
-        return 'hyperliquid';
+        return self::NAME;
     }
 
     public function getKey(): string
     {
-        return 'market_broker_hyperliquid';
+        return self::KEY;
     }
 
     public function getLabel(): string
@@ -133,11 +140,18 @@ class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceRead
         );
     }
 
-    public function checkStatus(): RemoteStatus
+    protected function getUnconfiguredReason(): ?string
     {
-        if (! $this->isConfigured()) {
-            return RemoteStatus::unconfigured('No Hyperliquid address.');
-        }
+        return '' === (string) $this->address ? 'No Hyperliquid address.' : null;
+    }
+
+    protected function getTitle(): string
+    {
+        return 'Hyperliquid';
+    }
+
+    protected function probe(): RemoteStatus
+    {
         $role = $this->info(['type' => 'userRole', 'user' => $this->address])['role'] ?? 'missing';
 
         return 'missing' === $role ? RemoteStatus::down('Hyperliquid knows no account at this address.') : RemoteStatus::up();
@@ -509,25 +523,11 @@ class HyperliquidBroker implements CapabilityReaderInterface, AccountBalanceRead
         array $body,
         bool $public = false
     ): array {
-        if (null === $this->httpClient || (! $public && ! $this->isConfigured())) {
+        if (! $public && ! $this->isConfigured()) {
             throw new BrokerNotConfiguredException('Hyperliquid is not configured: the address of the account is needed.');
         }
 
-        try {
-            $response = $this->httpClient->request('POST', rtrim($this->url, '/').'/info', ['json' => $body]);
-            if (200 !== $response->getStatusCode()) {
-                throw new BrokerException(sprintf('Hyperliquid refused %s: HTTP %d %s', $body['type'], $response->getStatusCode(), $response->getContent(false)));
-            }
-
-            return $response->toArray();
-        } catch (ExceptionInterface $exception) {
-            throw new BrokerException('Hyperliquid is out of reach: '.$exception->getMessage(), 0, $exception);
-        }
-    }
-
-    private function isConfigured(): bool
-    {
-        return null !== $this->httpClient && '' !== (string) $this->address;
+        return $this->request('POST', rtrim($this->url, '/').'/info', ['json' => $body], fn (ResponseInterface $response): array => $this->readAnswer($response, $body['type']));
     }
 
     /**
