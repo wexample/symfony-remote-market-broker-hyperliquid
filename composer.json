@@ -1,7 +1,7 @@
 {
   "name": "wexample/symfony-remote-market-broker-hyperliquid",
   "description": "Hyperliquid for symfony-remote-market-broker: an account's worth now and over time, its positions on every perp exchange and its fills, read by its address",
-  "version": "6.0.3",
+  "version": "7.0.0",
   "type": "library",
   "license": "MIT",
   "autoload": {
@@ -23,11 +23,11 @@
   "require": {
     "php": ">=8.5",
     "symfony/http-client": "^7.4 || ^8.0",
-    "wexample/php-api": ">=5.1.0",
-    "wexample/php-remote": ">=4.0.0",
+    "wexample/php-api": ">=6.0.0",
+    "wexample/php-remote": ">=5.0.0",
     "wexample/symfony-helpers": ">=20.0.0",
-    "wexample/symfony-remote": ">=2.4.0",
-    "wexample/symfony-remote-market-broker": ">=2.6.0"
+    "wexample/symfony-remote": ">=3.0.0",
+    "wexample/symfony-remote-market-broker": ">=3.0.0"
   },
   "require-dev": {
     "phpunit/phpunit": "^13"
