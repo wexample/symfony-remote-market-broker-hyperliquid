@@ -15,7 +15,9 @@ use Wexample\SymfonyRemoteMarketBroker\Class\AccountPosition;
 use Wexample\SymfonyRemoteMarketBroker\Class\AccountTransfer;
 use Wexample\SymfonyRemoteMarketBroker\Class\BrokerCapabilities;
 use Wexample\SymfonyRemoteMarketBroker\Class\BrokerFees;
+use Wexample\SymfonyRemoteMarketBroker\Class\FundingRate;
 use Wexample\SymfonyRemoteMarketBroker\Class\ListedMarket;
+use Wexample\SymfonyRemoteMarketBroker\Class\MarketContext;
 use Wexample\SymfonyRemoteMarketBroker\Class\MarketCandle;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarginMode;
@@ -33,6 +35,7 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\CandleReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\CapabilityReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FeeReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\FillReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\MarketContextReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\MarketListReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
@@ -66,7 +69,7 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\TransferReaderInterface;
  * bridge's deposits and withdrawals, and what it sent to or received from
  * another address — a sub-account among them, worth apart from its master.
  */
-class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, TransferReaderInterface, CandleReaderInterface
+class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderInterface, MarketContextReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, TransferReaderInterface, CandleReaderInterface
 {
     public const string NAME = 'hyperliquid';
 
@@ -76,6 +79,9 @@ class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderIn
 
     /** The smallest order Hyperliquid takes, in USDC, on every market. */
     private const string MIN_NOTIONAL = '10';
+
+    /** How many fundings an answer of `fundingHistory` holds at most. */
+    private const int FUNDING_PAGE = 500;
 
     /** The fills one answer holds at most: a full one asks for the next. */
     private const int FILLS_PAGE = 2000;
@@ -256,6 +262,67 @@ class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderIn
         }
 
         return $markets;
+    }
+
+    /**
+     * Every perpetual of the main exchange and of the builders' ones, as
+     * Hyperliquid says them now (`metaAndAssetCtxs`, one answer by exchange):
+     * the funding rate of the hour in progress as it stands, what is held
+     * open in the base asset, the premium over the oracle, the mark and the
+     * oracle's prices.
+     */
+    public function readMarketContexts(): array
+    {
+        $now = new DateTimeImmutable();
+        $contexts = [];
+        $exchanges = [null, ...array_column(array_filter($this->info(['type' => 'perpDexs'], true)), 'name')];
+        foreach ($exchanges as $exchange) {
+            [$meta, $states] = $this->info(array_filter(['type' => 'metaAndAssetCtxs', 'dex' => $exchange]), true) + [[], []];
+            foreach ($meta['universe'] ?? [] as $index => $perpetual) {
+                $state = $states[$index] ?? null;
+                if (null === $state || ($perpetual['isDelisted'] ?? false)) {
+                    continue;
+                }
+                $contexts[] = new MarketContext(
+                    $perpetual['name'],
+                    $now,
+                    self::plain($state['funding'] ?? null),
+                    self::plain($state['openInterest'] ?? null),
+                    self::plain($state['premium'] ?? null),
+                    self::plain($state['markPx'] ?? null),
+                    self::plain($state['oraclePx'] ?? null),
+                    $state + ['dex' => $exchange],
+                );
+            }
+        }
+
+        return $contexts;
+    }
+
+    /**
+     * The fundings paid, hour by hour (`fundingHistory`), `FUNDING_PAGE` an
+     * answer from its first: the next asked from past the last, until an
+     * answer is short or gives nothing new.
+     */
+    public function readFundingHistory(string $symbol, DateTimeInterface $from, ?DateTimeInterface $to = null): array
+    {
+        $start = (int) $from->format('Uv');
+        $end = null === $to ? null : (int) $to->format('Uv');
+        $rates = [];
+        do {
+            $page = $this->info(array_filter(
+                ['type' => 'fundingHistory', 'coin' => $symbol, 'startTime' => $start, 'endTime' => $end],
+                static fn (mixed $value): bool => null !== $value,
+            ), true);
+            $known = count($rates);
+            foreach ($page as $funding) {
+                $rates[(int) $funding['time']] = new FundingRate($symbol, self::dateOf($funding['time']), (string) self::plain($funding['fundingRate']), self::plain($funding['premium'] ?? null), $funding);
+            }
+            $start = [] === $page ? $start : (int) max(array_column($page, 'time')) + 1;
+        } while (self::FUNDING_PAGE <= count($page) && count($rates) > $known && (null === $end || $start <= $end));
+        ksort($rates);
+
+        return array_values($rates);
     }
 
     /**
@@ -549,6 +616,16 @@ class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderIn
     private static function decimal(mixed $value): ?string
     {
         return null === $value || '' === $value ? null : (string) $value;
+    }
+
+    /** A number Hyperliquid gives, as plain decimal text — one it writes with an exponent too —; none for nothing. */
+    private static function plain(mixed $value): ?string
+    {
+        if (null === $value || '' === $value) {
+            return null;
+        }
+
+        return 1 === preg_match('/^-?\d+(\.\d+)?$/', (string) $value) ? (string) $value : DecimalHelper::fromFloat((float) $value, 12);
     }
 
     private static function dateOf(int|string $milliseconds): DateTimeImmutable
