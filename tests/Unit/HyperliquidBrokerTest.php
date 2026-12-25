@@ -109,7 +109,50 @@ class HyperliquidBrokerTest extends TestCase
         $this->assertCount(2001, $fills);
         $this->assertSame(FillSide::Sell, end($fills)->side);
         $this->assertSame('0.006707', $fills[0]->fee);
-        $this->assertSame(1796000002001, $this->asked[1]['startTime']);
+        // The last millisecond asked again, inclusive: another fill may share it.
+        $this->assertSame(1796000002000, $this->asked[1]['startTime']);
+    }
+
+    public function testAFullPageOfFillsOfOneMillisecondIsNotAskedForever(): void
+    {
+        $fill = static fn (int $tid, int $time): array => [
+            'tid' => $tid, 'coin' => 'BTC', 'side' => 'B', 'sz' => '0.00025', 'px' => '59620.0', 'fee' => '0.006707',
+            'feeToken' => 'USDC', 'time' => $time, 'oid' => 7, 'closedPnl' => '0.0',
+        ];
+        $fills = [...$this->brokerHolding([
+            ...array_map(static fn (int $index): array => $fill($index, 1796000000000), range(1, 2000)),
+            $fill(2001, 1796000000001),
+        ])->readFills(new DateTimeImmutable('@1796000000'))];
+
+        // Asked again from that millisecond, which gives nothing new, then from the next.
+        $this->assertCount(2001, $fills);
+        $this->assertSame([1796000000000, 1796000000000, 1796000000001], array_column($this->asked, 'startTime'));
+    }
+
+    public function testFillsSharingTheMillisecondAPageEndsOnAreAllRead(): void
+    {
+        $fill = static fn (int $tid, int $time): array => [
+            'tid' => $tid, 'coin' => 'BTC', 'side' => 'B', 'sz' => '0.00025', 'px' => '59620.0', 'fee' => '0.006707',
+            'feeToken' => 'USDC', 'time' => $time, 'oid' => 7, 'closedPnl' => '0.0',
+        ];
+        // An order that swept the book is filled several times in one block, at one time: the page ends on the first.
+        $fills = [...$this->brokerHolding([
+            ...array_map(static fn (int $index): array => $fill($index, 1796000000000 + $index), range(1, 2000)),
+            $fill(2001, 1796000002000),
+            $fill(2002, 1796000002000),
+            $fill(2003, 1796000002001),
+        ])->readFills(new DateTimeImmutable('@1796000000'))];
+
+        $this->assertCount(2003, $fills);
+        $this->assertSame(['2001', '2002', '2003'], array_map(static fn ($fill): string => $fill->externalId, array_slice($fills, -3)));
+    }
+
+    public function testFillsAreAskedFromTheEpochToo(): void
+    {
+        $this->assertSame([], [...$this->broker([[]])->readFills(new DateTimeImmutable('@0'))]);
+
+        // A start Hyperliquid requires, zero included; no end is none sent.
+        $this->assertSame(['type' => 'userFillsByTime', 'user' => '0xabc', 'startTime' => 0], $this->asked[0]);
     }
 
     public function testTransfersAreWhatCrossesTheAccountsEdge(): void
@@ -325,6 +368,26 @@ class HyperliquidBrokerTest extends TestCase
             $answer = array_shift($answers);
 
             return $answer instanceof MockResponse ? $answer : new MockResponse(json_encode($answer));
+        });
+
+        return new HyperliquidBroker($client, HyperliquidBroker::DEFAULT_URL, '0xabc');
+    }
+
+    /**
+     * A broker whose fills are answered as Hyperliquid says it does: those from `startTime` on, that millisecond
+     * included, 2000 at most.
+     *
+     * @param list<array<string, mixed>> $fills oldest first
+     */
+    private function brokerHolding(array $fills): HyperliquidBroker
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options) use ($fills): MockResponse {
+            $this->asked[] = $body = json_decode($options['body'], true);
+
+            return new MockResponse(json_encode(array_slice(array_values(array_filter(
+                $fills,
+                static fn (array $fill): bool => $fill['time'] >= $body['startTime']
+            )), 0, 2000)));
         });
 
         return new HyperliquidBroker($client, HyperliquidBroker::DEFAULT_URL, '0xabc');

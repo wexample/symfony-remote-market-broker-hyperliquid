@@ -373,16 +373,23 @@ class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderIn
         $fills = [];
         $start = (int) $from->format('Uv');
         do {
+            // No end is none sent; a start is always sent, the epoch's zero included: Hyperliquid requires one.
             $page = $this->info(array_filter([
                 'type' => 'userFillsByTime',
                 'user' => $this->address,
                 'startTime' => $start,
                 'endTime' => null === $to ? null : (int) $to->format('Uv'),
-            ]));
+            ], static fn (mixed $value): bool => null !== $value));
+            $known = count($fills);
             foreach ($page as $fill) {
-                // A page starting on the last one's millisecond may give a fill again.
+                // The next page starts on this one's last millisecond, that millisecond included — the fills of one
+                // block share theirs, and a page may end among them —: what it gives again is known by its id.
                 $fills[(string) $fill['tid']] = self::fillOf($fill);
-                $start = max($start, (int) $fill['time'] + 1);
+                $start = max($start, (int) $fill['time']);
+            }
+            // A full page of one millisecond would be asked for again and again: the next one is read from.
+            if (count($fills) === $known) {
+                ++$start;
             }
         } while (self::FILLS_PAGE === count($page));
         $fills = array_values($fills);
