@@ -1,7 +1,7 @@
 {
   "name": "wexample/symfony-remote-market-broker-hyperliquid",
   "description": "Hyperliquid for symfony-remote-market-broker: an account's worth now and over time, its positions on every perp exchange and its fills, read by its address",
-  "version": "9.0.0",
+  "version": "9.0.1",
   "type": "library",
   "license": "MIT",
   "autoload": {
