@@ -15,6 +15,7 @@ use Wexample\SymfonyRemoteMarketBroker\Class\AccountBalance;
 use Wexample\SymfonyRemoteMarketBroker\Enum\FillSide;
 use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\StockExchange;
 use Wexample\SymfonyRemoteMarketBroker\Enum\TransferDirection;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerNotConfiguredException;
@@ -294,6 +295,36 @@ class HyperliquidBrokerTest extends TestCase
         $this->assertSame(['GOLD', 'USDC', MarketKind::Perpetual, '10', '0.0001', 25.0], [$markets[1]->baseAsset, $markets[1]->quoteAsset, $markets[1]->kind, $markets[1]->minNotional, $markets[1]->quantityStep, $markets[1]->maxLeverage]);
         $this->assertSame(['PURR', MarketKind::Spot, '1'], [$markets[2]->baseAsset, $markets[2]->kind, $markets[2]->quantityStep]);
         $this->assertSame(['type' => 'meta', 'dex' => 'xyz'], $this->asked[2]);
+    }
+
+    public function testTheExchangeOfAShareIsTheFirstNamedBeforeItsCode(): void
+    {
+        $exchangeOf = fn (string $written): ?StockExchange => $this->broker([['category' => 'stocks', 'description' => $written]])->readStockExchange('xyz:ONE');
+
+        $this->assertSame(StockExchange::Seoul, $exchangeOf('SKHYNIX references 1 SK hynix Inc. common share (KRX: 000660). The oracle converts the KRW share price to USD.'));
+        $this->assertSame(['type' => 'perpAnnotation', 'coin' => 'xyz:ONE'], $this->asked[0]);
+        $this->assertSame(StockExchange::Shanghai, $exchangeOf('CXMT references 1 CXMT Corporation A-share (SSE STAR: 688825).'));
+        // A fund of Korean shares is quoted in New York; an American share of a Finnish company too, whatever is said after.
+        $this->assertSame(StockExchange::NewYork, $exchangeOf('EWY references 1 share of the iShares MSCI South Korea ETF (NYSE Arca: EWY), quoted in USD.'));
+        $this->assertSame(StockExchange::NewYork, $exchangeOf('NOK references 1 ADS (NYSE: NOK) of a company also listed at home (Nasdaq Helsinki: NOKIA).'));
+        // An index names none.
+        $this->assertNull($exchangeOf('KR200 references the native KRW level of the Korea 200, a capitalization-weighted index (no FX conversion).'));
+    }
+
+    public function testAMarketNothingIsWrittenOfNamesNoExchangeAndOneUnknownIsRefused(): void
+    {
+        $this->assertNull($this->broker([null])->readStockExchange('mkts:BVIV'));
+
+        $this->expectException(BrokerException::class);
+        $this->expectExceptionMessage('HTTP 500');
+        $this->broker([new MockResponse('null', ['http_code' => 500])])->readStockExchange('xyz:NOPE');
+    }
+
+    public function testAnExchangeNotKnownIsToldRatherThanPassed(): void
+    {
+        $this->expectException(BrokerException::class);
+        $this->expectExceptionMessage('Hyperliquid says xyz:ONE is quoted on "HOSE", an exchange not known here.');
+        $this->broker([['description' => 'ONE references 1 share of a company (HOSE: ONE).']])->readStockExchange('xyz:ONE');
     }
 
     public function testCandlesAreTheBarsOpenedInTheWindowOldestFirst(): void

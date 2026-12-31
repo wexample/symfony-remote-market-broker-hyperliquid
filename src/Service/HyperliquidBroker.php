@@ -25,6 +25,7 @@ use Wexample\SymfonyRemoteMarketBroker\Enum\MarketKind;
 use Wexample\SymfonyRemoteMarketBroker\Enum\OrderType;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionMode;
 use Wexample\SymfonyRemoteMarketBroker\Enum\PositionSide;
+use Wexample\SymfonyRemoteMarketBroker\Enum\StockExchange;
 use Wexample\SymfonyRemoteMarketBroker\Enum\TransferDirection;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerException;
 use Wexample\SymfonyRemoteMarketBroker\Exception\BrokerNotConfiguredException;
@@ -39,6 +40,7 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\MarketContextReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\MarketListReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PositionReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\PriceReaderInterface;
+use Wexample\SymfonyRemoteMarketBroker\Interface\StockExchangeReaderInterface;
 use Wexample\SymfonyRemoteMarketBroker\Interface\TransferReaderInterface;
 
 /**
@@ -58,7 +60,9 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\TransferReaderInterface;
  *
  * Its markets are its perpetuals, on the main exchange and every builder's,
  * and its spot pairs, public (`meta`, `spotMeta`): an order is worth
- * `MIN_NOTIONAL` at least, its size in steps of `szDecimals`.
+ * `MIN_NOTIONAL` at least, its size in steps of `szDecimals`. Where the share
+ * behind one is quoted is read in what its builder wrote of it
+ * (`perpAnnotation`), one market an answer.
  *
  * Its candles are public too (`candleSnapshot`), a builder's market asked by
  * its prefixed name (`xyz:GOLD`): Hyperliquid keeps about the last 5000 bars
@@ -69,7 +73,7 @@ use Wexample\SymfonyRemoteMarketBroker\Interface\TransferReaderInterface;
  * bridge's deposits and withdrawals, and what it sent to or received from
  * another address — a sub-account among them, worth apart from its master.
  */
-class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderInterface, MarketContextReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, TransferReaderInterface, CandleReaderInterface
+class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderInterface, MarketContextReaderInterface, AccountBalanceReaderInterface, BalanceHistoryReaderInterface, PositionReaderInterface, FillReaderInterface, FeeReaderInterface, PriceReaderInterface, MarketListReaderInterface, StockExchangeReaderInterface, TransferReaderInterface, CandleReaderInterface
 {
     public const string NAME = 'hyperliquid';
 
@@ -101,6 +105,28 @@ class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderIn
         14400 => '4h',
         86400 => '1d',
         604800 => '1w',
+    ];
+
+    /** The names an exchange is given by in what a builder writes of a share, in capitals: `TSE` is Tokyo there, Toronto `TSX`. */
+    private const array EXCHANGES = [
+        'NYSE' => StockExchange::NewYork, 'NYSE ARCA' => StockExchange::NewYork, 'NYSE AMERICAN' => StockExchange::NewYork,
+        'NASDAQ' => StockExchange::NewYork, 'CBOE' => StockExchange::NewYork, 'CBOE BZX' => StockExchange::NewYork,
+        'KRX' => StockExchange::Seoul, 'KOSPI' => StockExchange::Seoul, 'KOSDAQ' => StockExchange::Seoul,
+        'TSE' => StockExchange::Tokyo, 'JPX' => StockExchange::Tokyo,
+        'HKEX' => StockExchange::HongKong, 'SEHK' => StockExchange::HongKong,
+        'SSE' => StockExchange::Shanghai, 'SSE STAR' => StockExchange::Shanghai, 'SZSE' => StockExchange::Shanghai, 'SZSE CHINEXT' => StockExchange::Shanghai,
+        'TWSE' => StockExchange::Taipei, 'TPEX' => StockExchange::Taipei,
+        'NSE' => StockExchange::Bombay, 'BSE' => StockExchange::Bombay,
+        'SGX' => StockExchange::Singapore, 'ASX' => StockExchange::Sydney, 'NZX' => StockExchange::Wellington,
+        'SET' => StockExchange::Bangkok, 'IDX' => StockExchange::Jakarta, 'PSE' => StockExchange::Manila, 'BURSA MALAYSIA' => StockExchange::KualaLumpur,
+        'LSE' => StockExchange::London, 'XETRA' => StockExchange::Xetra, 'FWB' => StockExchange::Frankfurt, 'SIX' => StockExchange::Zurich, 'BME' => StockExchange::Madrid,
+        'EURONEXT PARIS' => StockExchange::Paris, 'EURONEXT AMSTERDAM' => StockExchange::Amsterdam, 'EURONEXT BRUSSELS' => StockExchange::Brussels,
+        'EURONEXT LISBON' => StockExchange::Lisbon, 'EURONEXT DUBLIN' => StockExchange::Dublin, 'EURONEXT MILAN' => StockExchange::Milan, 'BORSA ITALIANA' => StockExchange::Milan,
+        'EURONEXT OSLO' => StockExchange::Oslo, 'OSE' => StockExchange::Oslo,
+        'NASDAQ STOCKHOLM' => StockExchange::Stockholm, 'NASDAQ COPENHAGEN' => StockExchange::Copenhagen, 'NASDAQ HELSINKI' => StockExchange::Helsinki, 'NASDAQ ICELAND' => StockExchange::Reykjavik,
+        'GPW' => StockExchange::Warsaw, 'WSE' => StockExchange::Warsaw, 'BIST' => StockExchange::Istanbul, 'BORSA ISTANBUL' => StockExchange::Istanbul,
+        'TASE' => StockExchange::TelAviv, 'TADAWUL' => StockExchange::Riyadh, 'DFM' => StockExchange::Dubai, 'JSE' => StockExchange::Johannesburg,
+        'TSX' => StockExchange::Toronto, 'B3' => StockExchange::SaoPaulo, 'BMV' => StockExchange::Mexico,
     ];
 
     /** Hyperliquid's portfolio periods, coarsest first: the finer ones say the recent days more closely. */
@@ -262,6 +288,26 @@ class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderIn
         }
 
         return $markets;
+    }
+
+    /**
+     * The first exchange named before a share's code in what its builder wrote
+     * of it — `(KRX: 000660)` —: the one its price follows, a fund's own
+     * whatever it holds. An index, whose builder names none, nor a market
+     * nothing is written of, says any.
+     */
+    public function readStockExchange(string $symbol): ?StockExchange
+    {
+        $asked = ['type' => 'perpAnnotation', 'coin' => $symbol];
+        $written = $this->request('POST', rtrim($this->url, '/').'/info', ['json' => $asked],
+            // A market known, nothing written of it, is a plain `null`; one unknown is refused.
+            fn (ResponseInterface $response): array => 200 === $response->getStatusCode() && 'null' === $response->getContent() ? [] : $this->readAnswer($response, $asked['type']));
+        if (1 !== preg_match('/\(([^():]+): *[^():]+\)/u', $written['description'] ?? '', $named)) {
+            return null;
+        }
+
+        return self::EXCHANGES[mb_strtoupper(trim($named[1]))]
+            ?? throw new BrokerException(sprintf('Hyperliquid says %s is quoted on "%s", an exchange not known here.', $symbol, $named[1]));
     }
 
     /**
