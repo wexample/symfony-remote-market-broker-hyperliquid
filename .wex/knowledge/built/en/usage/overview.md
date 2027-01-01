@@ -18,6 +18,7 @@ The address defaults to the `HYPERLIQUID_ADDRESS` environment variable. Empty, t
 - `readBalanceHistory($from)`: the same value over time, as Hyperliquid keeps it — every few minutes over the last day, sparser over the week, the month and since the account began —, the periods joined once per moment.
 - `readPositions()`: the main perp exchange and every builder's (HIP-3, `xyz:GOLD`), the side from the size's sign, in USDC.
 - `readFills($from, $to)`: `userFillsByTime`, page after page of 2 000, each fill once — by its `tid` —, oldest first. The fee is Hyperliquid's: negative for a rebate already.
+- `readStockExchange($symbol)`: where the share a market follows is quoted, read in what its builder wrote of it (`perpAnnotation`): the first exchange named before a code, `(KRX: 000660)`. An index names none; a name not known here is a `BrokerException`. Public, one market an answer: a request each on the limit the address shares with whatever trades from it — ask for a few at a time.
 
 `checkStatus()` asks Hyperliquid whether it knows an account at the address.
 
