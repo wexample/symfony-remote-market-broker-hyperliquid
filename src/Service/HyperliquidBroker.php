@@ -299,9 +299,13 @@ class HyperliquidBroker extends AbstractHttpBroker implements CapabilityReaderIn
     public function readStockExchange(string $symbol): ?StockExchange
     {
         $asked = ['type' => 'perpAnnotation', 'coin' => $symbol];
-        $written = $this->request('POST', rtrim($this->url, '/').'/info', ['json' => $asked],
+        $written = $this->request(
+            'POST',
+            rtrim($this->url, '/').'/info',
+            ['json' => $asked],
             // A market known, nothing written of it, is a plain `null`; one unknown is refused.
-            fn (ResponseInterface $response): array => 200 === $response->getStatusCode() && 'null' === $response->getContent() ? [] : $this->readAnswer($response, $asked['type']));
+            fn (ResponseInterface $response): array => 200 === $response->getStatusCode() && 'null' === $response->getContent() ? [] : $this->readAnswer($response, $asked['type'])
+        );
         if (1 !== preg_match('/\(([^():]+): *[^():]+\)/u', $written['description'] ?? '', $named)) {
             return null;
         }
